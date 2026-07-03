@@ -1,0 +1,13 @@
+node_modules/
+.env
+*.log
+debug*.log
+server-output.log
+stdout.log
+stderr.log
+uploads/
+.DS_Store
+.idea/
+.vscode/
+*.tmp
+tmp-*.js

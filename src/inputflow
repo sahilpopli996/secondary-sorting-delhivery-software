@@ -1,0 +1,399 @@
+## AT500 Scanner Input Flow — Hardware and Protocol Context
+
+The existing outbound PTL flow is already implemented and working:
+
+```text
+Frontend/UI
+→ backend
+→ AT500 controller
+→ destination PTL
+```
+
+Do not redesign or replace that flow.
+
+The new work concerns only barcode input coming from the physical scanner.
+
+### Scanner input hardware flow
+
+```text
+Barcode scanner
+→ scanner master PTL/converter
+→ AT500 controller
+→ TCP connection
+→ backend
+```
+
+The barcode scanner is physically connected to a special PTL/converter device. In this installation, that device is addressed as:
+
+```text
+Master scanner node: 1
+```
+
+The scanner itself does not communicate directly with the backend. It sends its serial barcode data to master node 1. Master node 1 passes that information through the PTL network to the AT500. The AT500 then sends a binary frame to the backend through the TCP connection.
+
+The controller connection details are:
+
+```text
+AT500 IP:   10.0.50.100
+TCP port:   4660
+Backend IP: 10.0.50.10
+```
+
+This communication is raw TCP. It is not an HTTP GET request, POST request or REST API call.
+
+---
+
+## Master scanner node behaviour
+
+Simply opening a TCP connection to the AT500 is not sufficient to receive scanner data.
+
+This was tested:
+
+```text
+TCP connection established
+Scanner successfully beeped
+Converter indicator flashed
+Backend received zero bytes
+```
+
+This means that the physical scanner and converter were receiving the barcode, but the master scanner node was not forwarding the barcode to the AT500 TCP client.
+
+Before scanning, master node 1 must be placed into an active state.
+
+The hardware sequence confirmed to activate scanner forwarding is:
+
+```text
+Set master node 1 colour to green
+Display the value "1" on master node 1
+Turn the LED of master node 1 on
+Keep the TCP connection open
+Scan the barcode
+```
+
+The confirmed command frames used to activate master node 1 are:
+
+```text
+Set green:
+0a00600000001f010001
+
+Display "1":
+0f0060000000000120202020203100
+
+LED on:
+0800600000000201
+```
+
+A broadcast clear is not needed before activation.
+
+The following frame clears every PTL and should not be considered part of scanner activation:
+
+```text
+08006000000001fc
+```
+
+After master node 1 is active, scanning a barcode causes the AT500 to send the barcode frame to the backend.
+
+---
+
+## General AT500 frame structure
+
+The observed AT500 messages use this binary structure:
+
+```text
+Byte 0      Total frame length, low byte
+Byte 1      Total frame length, high byte
+Byte 2      Message type
+Bytes 3–5   Reserved bytes
+Byte 6      Sub-command/event type
+Byte 7      Node address
+Byte 8+     Command-specific or event-specific payload
+```
+
+The frame length is a 16-bit little-endian number.
+
+Examples:
+
+```text
+08 00 = 8 bytes
+0A 00 = 10 bytes
+0F 00 = 15 bytes
+1F 00 = 31 bytes
+```
+
+The confirmed message type is:
+
+```text
+0x60
+```
+
+The reserved bytes have consistently appeared as:
+
+```text
+00 00 00
+```
+
+Their deeper meaning has not been established.
+
+---
+
+## Relevant sub-command meanings
+
+The following values have been observed or confirmed in this installation:
+
+```text
+0x00 = display value command
+0x01 = clear node command
+0x02 = LED-on command
+0x06 = scanner/input event
+0x0C = acknowledgement/status response
+0x1F = colour configuration command
+```
+
+The node address is stored in byte 7.
+
+Examples:
+
+```text
+0x01 = node 1
+0x08 = node 8
+0xFC = broadcast address
+```
+
+For the scanner event:
+
+```text
+Sub-command = 0x06
+Source node = 0x01
+```
+
+Therefore, the barcode input frame comes from master scanner node 1.
+
+---
+
+## Acknowledgement frame
+
+After some activation commands, the controller returned:
+
+```text
+0800600000000c01
+```
+
+Byte meaning:
+
+```text
+08 00       Total frame length: 8 bytes
+60          Message type
+00 00 00    Reserved
+0C          Acknowledgement/status response
+01          Responding node: node 1
+```
+
+This frame is not barcode data.
+
+It indicates that node 1 returned a response after receiving a command.
+
+An acknowledgement frame does not contain the WBN and should not be interpreted as a scan.
+
+---
+
+## Confirmed barcode scanner frame
+
+The real frame captured after scanning was:
+
+```text
+1f006000000006012020202020310034373037333331303638393933380d0a
+```
+
+The barcode contained in that frame was:
+
+```text
+47073310689938
+```
+
+### Header bytes
+
+```text
+1F 00       Total frame length = 31 bytes
+60          Message type
+00 00 00    Reserved bytes
+06          Scanner/input event
+01          Source node = master scanner node 1
+```
+
+### First payload field
+
+The next six bytes are:
+
+```text
+20 20 20 20 20 31
+```
+
+Their ASCII representation is:
+
+```text
+"     1"
+```
+
+This matches the six-character value displayed on the master scanner node.
+
+It is confirmed that this field appears before the barcode. Its exact deeper business meaning has not been fully verified, so it should not be described more specifically than a six-character master-node value.
+
+### Separator byte
+
+After the six-character field, the frame contains:
+
+```text
+00
+```
+
+This null byte separates the master-node value from the barcode.
+
+### Barcode bytes
+
+The following bytes are:
+
+```text
+34 37 30 37 33 33 31 30 36 38 39 39 33 38
+```
+
+These are ASCII characters:
+
+```text
+34 = 4
+37 = 7
+30 = 0
+37 = 7
+33 = 3
+33 = 3
+31 = 1
+30 = 0
+36 = 6
+38 = 8
+39 = 9
+39 = 9
+33 = 3
+38 = 8
+```
+
+Together they produce:
+
+```text
+47073310689938
+```
+
+### Ending bytes
+
+The scanner frame ends with:
+
+```text
+0D 0A
+```
+
+These represent:
+
+```text
+0D = carriage return
+0A = line feed
+```
+
+Therefore, the barcode section of the payload follows this structure:
+
+```text
+Six-character master-node value
+→ 0x00 separator
+→ barcode encoded as ASCII
+→ 0x0D 0x0A terminator
+```
+
+The WBN should always be treated as a string, not a number. Future WBNs may contain leading zeroes or letters.
+
+---
+
+## Confirmed input behaviour
+
+The following behaviour has been verified on the physical hardware.
+
+### Passive connection
+
+```text
+Connect to AT500
+Send no master-node activation commands
+Scan barcode
+No scanner data reaches the backend
+```
+
+Even though the scanner beeped and the converter indicator flashed, the AT500 sent no TCP payload.
+
+### Active master node
+
+```text
+Connect to AT500
+Activate master node 1
+Keep the connection open
+Scan barcode
+AT500 sends the 0x06 frame
+Backend receives the WBN
+```
+
+This confirms that master node activation is necessary for scanner data forwarding in the current setup.
+
+### Broadcast clear
+
+Scanner input still worked without sending a broadcast-clear command.
+
+Therefore, clearing all PTLs is not required for scanner input.
+
+### Multiple scans
+
+The first barcode scan produced a valid `0x06` frame.
+
+After the first scan, node 1 was activated again and returned `0x0C` acknowledgement frames, but the next physical scan did not produce another `0x06` scanner frame in the same TCP session.
+
+This means:
+
+```text
+The backend did not lose the second barcode.
+The parser did not reject the second barcode.
+The AT500 did not transmit a second scanner event in that session.
+```
+
+The exact reason has not yet been confirmed.
+
+Possible explanations include a completed operation state, a missing scanner-event acknowledgement, a missing reset command or firmware/session behaviour. None of these explanations should currently be treated as an official protocol fact.
+
+A reconnect-per-scan approach has therefore been tested as a temporary behavioural workaround:
+
+```text
+Connect
+→ activate master node
+→ receive one barcode
+→ close connection
+→ reconnect
+→ activate master node
+→ receive next barcode
+```
+
+This is an observed workaround, not a confirmed official AT500 protocol requirement.
+
+---
+
+## Key facts to preserve
+
+```text
+Controller IP:              10.0.50.100
+Controller port:            4660
+Message type:               0x60
+Master scanner node:        0x01
+Scanner event sub-command:  0x06
+Acknowledgement command:    0x0C
+Display command:            0x00
+Clear command:              0x01
+LED-on command:             0x02
+Colour command:             0x1F
+Green colour code:          0x01
+Barcode separator:          0x00
+Barcode terminator:         0x0D 0x0A
+Display field width:        6 ASCII characters
+```
+
+The existing outbound UI-to-PTL activation logic is already working and should remain unchanged. The scanner integration should be understood as the reverse input path from master node 1 through the AT500 to the backend.
